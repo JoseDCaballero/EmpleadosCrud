@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+**/.vs/
+**/.vscode/
+**/*.user
+.git/
+.gitignore
+.dockerignore
+Dockerfile
+database/
+entrega/
+README.md
+appsettings.Development.json
+**/.env*
