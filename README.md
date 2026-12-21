@@ -1,16 +1,26 @@
 # Registro de Empleados - CRUD en .NET
 
-Este es mi proyecto para la prueba técnica. Es una aplicación web para dar de alta, consultar, editar y eliminar empleados, hecha con ASP.NET Core MVC y SQL Server.
+Este es mi proyecto para la prueba técnica. Es una aplicación web para dar de alta, consultar, editar y eliminar empleados, hecha con ASP.NET Core MVC y MySQL. La base de datos está en TiDB Cloud (compatible con MySQL) y la aplicación se publica en Render con Docker.
 
 La parte visual es una sola página (Razor + Bootstrap), pero la vista no tiene lógica del lado del servidor: todo lo que pasa en pantalla lo maneja JavaScript, que llama a una API REST que expone el mismo proyecto.
+
+## Qué hace
+
+- **Listar**: al abrir la página se carga la tabla con Id, nombre, teléfono, puesto y fecha de ingreso, ordenada por Id.
+- **Registrar y editar**: los dos usan el mismo formulario, en una ventana modal. Al editar se vuelve a pedir el empleado a la API, para trabajar con los datos actuales.
+- **Eliminar**: pide confirmación antes, con el nombre del empleado. El borrado es definitivo.
+- **Avisos**: después de cada operación aparece un mensaje y se actualiza la tabla. Si otra persona ya eliminó ese empleado, avisa y recarga el listado.
+
+La aplicación no tiene inicio de sesión: cualquiera que tenga la dirección puede ver y modificar los datos.
 
 ## Con qué está hecho
 
 - .NET 10 (usé el SDK 10.0.405)
 - ASP.NET Core MVC + Web API
-- ADO.NET con `MySqlConnector` 3.0.0 sobre MySQL / TiDB Cloud (consultas SQL parametrizadas, sin ORM)
-- Base de datos: SQL Server 2022. El script .sql también corre en 2019, en Express y en LocalDB.
+- ADO.NET con `MySqlConnector` 3.0.0 (consultas SQL parametrizadas, sin ORM)
+- Base de datos: TiDB Cloud. El script también corre en MySQL 8.
 - Frontend: Bootstrap 5 y JavaScript puro. No usé React ni Angular, así que no hace falta Node.
+- Docker para empaquetar la aplicación y Render para publicarla
 
 ## Cómo está organizado
 
@@ -21,7 +31,12 @@ Es un solo proyecto MVC, con la misma estructura que genera `dotnet new mvc`. No
 - **Controllers/EmpleadosApiController.cs**: la API REST.
 - **Controllers/EmpleadosController.cs**: solo devuelve la vista.
 - **Views/Empleados/Index.cshtml**: la página. Es solo HTML, no tiene lógica.
-- **Program.cs**: aquí está toda la inyección de dependencias y la configuración de la app.
+- **Program.cs**: aquí está toda la inyección de dependencias y la configuración de la app, incluido lo necesario para funcionar detrás del proxy HTTPS de Render.
+- **database/EmpleadosDb.mysql.sql**: el script que crea la tabla y los datos de prueba.
+- **Dockerfile** y **.dockerignore**: la imagen de la aplicación.
+- **render.yaml**: la configuración del servicio en Render.
+
+En `database/` también siguen `EmpleadosDb.sql` y `EmpleadosDb.bak`, de la primera versión, que usaba SQL Server. La aplicación actual ya no los usa.
 
 Del lado del navegador hay dos archivos en /wwwroot/js: `empleados-api.js`, que solo se encarga de las llamadas `fetch`, y `empleados.js`, que pinta la tabla, abre los modales y muestra los errores.
 
@@ -32,7 +47,9 @@ Si se busca, edita o elimina un Id que no existe, la API responde 404 con un men
 Nombre, teléfono, puesto y fecha de ingreso son obligatorios. 
 Un campo con puros espacios también cuenta como vacío. Además se respetan los largos de la tabla (120, 20 y 80 caracteres), y el teléfono solo acepta números, espacios, guiones, paréntesis y un `+` al inicio, con un mínimo de 7 caracteres.
 
-Las mismas reglas se revisan en tres lugares: en el formulario antes de enviar, en la API (si algo no cumple responde 400 con el error de cada campo) y en la propia tabla, que tiene restricciones check para no aceptar cadenas vacías.
+Las mismas reglas se revisan en el formulario antes de enviar y en la API, que responde 400 con el error de cada campo si algo no cumple. La tabla además limita los largos y no acepta nulos.
+
+El script también define restricciones check para no aceptar cadenas vacías. MySQL 8 las aplica, pero TiDB las ignora si la variable `tidb_enable_check_constraint` está apagada, que es como está en la base que uso. Ahí esa regla depende de la API.
 
 ## Endpoints
 
@@ -57,45 +74,47 @@ Ejemplo del cuerpo para POST y PUT:
 
 ## Cómo levantarlo
 
-Se necesita el SDK de .NET 10 y alguna instancia de SQL Server, con SSMS o `sqlcmd` para correr el script.
+Se necesita el SDK de .NET 10 y una base MySQL 8 o TiDB Cloud.
 
 ### 1. Crear la base de datos
 
-Lo más fácil es usar el script. Se abre `database/EmpleadosDb.sql` en SSMS y se ejecuta con F5, o desde la terminal:
+El script `database/EmpleadosDb.mysql.sql` crea la tabla `Empleados` y 5 empleados de prueba. Se puede volver a ejecutar sin problema: no borra nada y solo inserta los datos si la tabla está vacía. No crea la base, así que hay que ejecutarlo sobre una que ya exista.
+
+En TiDB los Id nuevos pueden dar saltos (por ejemplo, pasar del 5 al 30001). Es normal, porque los reserva por bloques.
+
+**Con MySQL en Docker:**
 
 ```
-sqlcmd -S localhost -E -C -f 65001 -i database/EmpleadosDb.sql
+docker run -d --name empleados-mysql -e MYSQL_ROOT_PASSWORD=TU_PASSWORD -e MYSQL_DATABASE=EmpleadosDb -p 3306:3306 mysql:8
+docker cp database/EmpleadosDb.mysql.sql empleados-mysql:/tmp/empleados.sql
+docker exec empleados-mysql mysql -uroot -pTU_PASSWORD --default-character-set=utf8mb4 EmpleadosDb -e "source /tmp/empleados.sql"
 ```
 
-Esto crea la base `EmpleadosDb`, la tabla `Empleados` y 5 empleados de prueba. Se puede volver a ejecutar sin problema, pero borra la tabla y la crea otra vez.
+MySQL tarda unos segundos en arrancar la primera vez. Si el último comando no logra conectarse, hay que esperar un poco y repetirlo.
 
-También el respaldo `EmpleadosDb.bak` está incluido. Es importante considerar que está generado en SQL Server 2022, así que en versiones anteriores no se puede restaurar y hay que usar el script. 
-Para restaurarlo en SSMS: clic derecho en "Databases", luego en "Restore Database", después en "Device" y de último elegir el archivo .bak. Por T-SQL sería algo así (ajustando las rutas a la carpeta DATA de cada instalación):
+**Con TiDB Cloud:** se elige la base y se ejecuta el contenido del script en el SQL Editor de su consola, o desde cualquier cliente de MySQL.
 
-```sql
-RESTORE DATABASE EmpleadosDb
-FROM DISK = N'C:\ruta\EmpleadosDb.bak'
-WITH MOVE N'EmpleadosDb'     TO N'C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\DATA\EmpleadosDb.mdf',
-     MOVE N'EmpleadosDb_log' TO N'C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\DATA\EmpleadosDb_log.ldf',
-     REPLACE;
+### 2. Configurar la cadena de conexión
+
+La de `appsettings.json` es solo una plantilla, con `USUARIO` y `CLAVE` en lugar de los datos reales. Para trabajar en local hay que crear `appsettings.Development.json` en la raíz del proyecto. Ese archivo está en el `.gitignore` para no subir la contraseña:
+
+```json
+{
+  "ConnectionStrings": {
+    "DefaultConnection": "Server=localhost;Port=3306;Database=EmpleadosDb;User ID=root;Password=TU_PASSWORD;"
+  }
+}
 ```
 
-### 2. Revisar la cadena de conexión
-
-Está en `appsettings.json`. Por defecto usa autenticación de Windows contra la instancia local:
+Para TiDB Cloud la cadena lleva el puerto 4000 y TLS:
 
 ```
-Server=localhost;Database=EmpleadosDb;Trusted_Connection=True;TrustServerCertificate=True;
+Server=TU_HOST;Port=4000;Database=TU_BASE;User ID=TU_USUARIO;Password=TU_PASSWORD;SslMode=VerifyFull;
 ```
 
-Según cómo esté instalado SQL Server, puede que haya que cambiarla:
+TiDB Cloud también da la conexión como URL (`mysql://...`), pero ese formato no sirve aquí y hay que pasarlo al de arriba.
 
-- SQL Express: `Server=localhost\SQLEXPRESS;Database=EmpleadosDb;Trusted_Connection=True;TrustServerCertificate=True;`
-- LocalDB: `Server=(localdb)\MSSQLLocalDB;Database=EmpleadosDb;Trusted_Connection=True;`
-- Usuario y contraseña de SQL (por ejemplo, con Docker):
-  `Server=localhost,1433;Database=EmpleadosDb;User Id=sa;Password=TU_PASSWORD;TrustServerCertificate=True;`
-
-Si no se quiere tocar el archivo, también se puede pasar con la variable de entorno: `ConnectionStrings__DefaultConnection`.
+Si no se quiere crear el archivo, también se puede pasar con la variable de entorno `ConnectionStrings__DefaultConnection` (con doble guion bajo).
 
 ### 3. Ejecutar
 
@@ -109,3 +128,26 @@ dotnet run
 Y se abre http://localhost:5079 en el navegador. Con `dotnet run --launch-profile https` también queda disponible en https://localhost:7159.
 
 Desde Visual Studio basta con abrir `EmpleadosCrud.csproj` y darle a la tecla F5.
+
+## Con Docker
+
+La imagen no incluye `appsettings.Development.json`, así que la cadena de conexión se pasa como variable de entorno:
+
+```
+docker build -t empleadoscrud .
+docker run -p 8080:8080 -e "ConnectionStrings__DefaultConnection=TU_CADENA" empleadoscrud
+```
+
+Y se abre http://localhost:8080. Si la base está en la misma máquina, en la cadena hay que poner `Server=host.docker.internal` en lugar de `localhost` (con Docker Desktop), porque dentro del contenedor `localhost` es el propio contenedor.
+
+## Publicar en Render
+
+El archivo `render.yaml` ya describe el servicio: usa el `Dockerfile`, el plan gratuito y la región Virginia.
+
+1. En Render, ir a **New > Blueprint** y elegir el repositorio.
+2. Cuando lo pida, escribir el valor de `ConnectionStrings__DefaultConnection`. No está en `render.yaml` porque es secreto.
+3. Aplicar el Blueprint.
+
+Después de eso, cada push a `main` vuelve a desplegar la aplicación automáticamente.
+
+En el plan gratuito el servicio se duerme cuando pasa un rato sin visitas, así que la primera carga puede tardar cerca de un minuto.
