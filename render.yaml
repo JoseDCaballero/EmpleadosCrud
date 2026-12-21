@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: empleadoscrud
+    runtime: docker
+    plan: free
+    region: virginia # cerca de la base de datos (TiDB en us-east-1)
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    # Despliega automáticamente con cada push a main
+    autoDeployTrigger: commit
+    envVars:
+      # El valor es secreto: Render lo pide al crear el Blueprint
+      - key: ConnectionStrings__DefaultConnection
+        sync: false
